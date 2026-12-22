@@ -469,6 +469,14 @@ The replay on Metal (`engine/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layer
 - **Check:** `t_android_linger`. On the phone (AYN Odin 2 Portal, Adreno 740, Turnip), on a fork based on `dev` of 2026-12-13: the opening filmed, the picture in 880 tiles, tiles that change for one frame and change back in the bird's-eye shot. With 512: 1 in the worst frame of each of three runs, and no image let go early. With 32: 8 and 175 in the worst frame of two runs, and 1,024 or more images let go early in each.
 - **Found on:** [Mario Tennis Aces](../../games/0100BDE00862A000/README.md) (GitHub issue igawa6/peanuts-native #3304).
 
+### A depth buffer never cleared, over storage two sizes share (Android)
+
+- **Symptom:** (Android) spectators vanish or pop during play, whole kinds at once, for as long as their sprites keep one size (Mario Tennis Aces).
+- **Cause:** each crowd sprite is drawn with a depth buffer of 88 or 96 pixels that the game does not clear every frame. It moves the depth range 1/136 nearer each frame and compares with LESS, so what the buffer holds is always behind; it clears only when the steps start again, about every 135 frames. On the Switch the two sizes share their memory. In the replay each size has an image of its own: one just made holds zeros, the nearest value, and one taken up again holds the steps of its last use. Every pixel of the sprite fails the test.
+- **Fix:** `DM_VK_DEPTH_FOLLOW=1` (live, off by default): a depth target of at most 256x256 that is not the image last drawn into over its storage is cleared to 1.0 before the pass (`vka_tex.c` `vka_tex_depth_follow`, `vka_depthfollow.h`). The old depth is not carried across the change of size, so a game that tests against it would lose it: hence a switch, not a rule for every game.
+- **Check:** `t_android_depthfollow`. On the phone (AYN Odin 2 Portal, Adreno 740, Turnip), on a fork based on `dev` of 2026-12-13, in one match, frames of size 88 with under 80 % of the usual crowd colour: 257 of 296 without it, 0 of 260 with it, and 0 of 224 with it and the fork's other texture changes off.
+- **Found on:** [Mario Tennis Aces](../../games/0100BDE00862A000/README.md) (GitHub issue igawa6/peanuts-native #3304).
+
 ### Transient render targets shared by storage
 
 - **Symptom:** ≈13 MB/frame leak.

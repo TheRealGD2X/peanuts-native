@@ -8,6 +8,7 @@
 // vka_tex_gw.c (GPU writes into guest memory), vka_tex_upload.c (uploads), vka_tex_sync.c (guest storage and images both ways), vka_tex_desc.c (the descriptor
 // tables and per-draw lookups); what they share: vka_tex_int.h
 #include "vka_tex_int.h"
+#include "vka_depthfollow.h"
 _Static_assert(VKIF_NVN_TARGET_2D == NVN_TEXTURE_TARGET_2D && VKIF_NVN_FLAGS == (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE)
                && VKIF_NVN_POOL_CPU_NO_ACCESS == NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, "vka_imgfam.h's NVN values");
 
@@ -920,6 +921,28 @@ void vka_lrz_touch(VkCommandBuffer cb, vka_img *cur, int loads, int mode) {
     pthread_mutex_unlock(&g_tmu);
     if (prev) { lrz_copy(cb, prev, 1); if (loads) lrz_copy(cb, cur, 0); }
     else if (loads && mode >= 2) lrz_copy(cb, cur, 0);
+}
+
+// Depth follow (DM_VK_DEPTH_FOLLOW, live, off by default). Mario Tennis Aces draws each crowd sprite with a depth buffer it does not clear every frame: the sprite's depth range
+// moves 1/136 nearer each frame (compare LESS), so what the buffer holds is always behind, and it clears only when the steps start again, about every 135 frames. On the
+// Switch the 88 and 96 sized buffers are the same memory, so that holds when the size changes too. Here each size has an image of its own: one just made holds zeros (the
+// nearest value) and one taken up again holds the steps of its last use, so every pixel of the sprite fails and that kind of spectator is gone for as long as the size
+// lasts. So a small depth target that is not the image last drawn into over its storage (vka_depthfollow.h) starts at 1.0, the far value. This does not carry the old depth
+// across the change of size, which a game that tests against it would need: hence a switch, for games that draw in front of the old content. rp_begin calls it, no pass open
+void vka_tex_depth_follow(VkCommandBuffer cb, vka_img *im) {
+    if (!cb || !im || im->par || !im->mem || !im->inited || im->m.z || im->f.kind < 3 || !(im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || im->levels != 1 || im->layers != 1 ||
+        im->w > 256 || im->h > 256 || !VKA_ENV("DM_VK_DEPTH_FOLLOW", 0)) return;
+    static vkdf_ent last[VKDF_N];   // (the recording thread only)
+    int moved = vkdf_note(last, im->mem, im, im->zkept);
+    im->zkept = 1;
+    if (!moved) return;
+    VkClearDepthStencilValue z = {1.0f, 0}; VkImageSubresourceRange rg = {im->aspect, 0, 1, 0, 1};
+    vka_barrier(cb);
+    vk.vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg);
+    vka_barrier(cb);
+    static uint64_t n; if (n++ < 16 || !(n & 1023))
+        VLOG("depth follow #%llu (frame %llu): depth serial %llu %ux%u is not the image last drawn into over its storage: starts at the far value (DM_VK_DEPTH_FOLLOW)",
+             (unsigned long long)n, (unsigned long long)vka_frame(), (unsigned long long)im->serial, im->w, im->h);
 }
 
 
