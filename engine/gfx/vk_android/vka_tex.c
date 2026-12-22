@@ -171,7 +171,7 @@ inline void im_unhold_locked(vka_img *im) {
 // again (g_tver / g_sver, per ID) and the mapping bucket and image epochs still match (g_tmap_gen / g_tgen).   //
 static vka_img *g_big[64]; static int g_nbig;   // large images (DM_VK_BIGIMG_MB), for the storage overlap check (big_note)
 static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (vka_lrz_touch), under g_tmu
-static vka_img *g_linger[32]; static int g_nlinger;   // GPU-drawn images kept past their last texture object (linger_keep below), under g_tmu
+static vka_img *g_linger[VKLN_TOP]; static int g_nlinger;   // GPU-drawn images kept past their last texture object (linger_keep below), under g_tmu
 static void linger_prune_locked(void); static void linger_take(vka_img *im);
 void unref_locked(vka_img *im) {
     if (--im->refs) return;
@@ -1816,7 +1816,9 @@ static int tex_obj_holds(uintptr_t obj, uint64_t serial) {   // read through the
 // races of issue #6, with water and particles, drawn later, still there). On the Switch the storage keeps its bytes. A lingering image stays in the live list, so a texture
 // of the same storage and shape takes it over (vka_tex_get's same_shape scan), with the lingering reference; one not taken over within two frames, or past 32 lingering,
 // goes. DM_VK_TEX_LINGER=0 (restart): an image goes with its last texture object, as before
-enum { LINGER_MAX = 32, LINGER_FRAMES = 2 };   // (g_linger: above unref_locked)
+// DM_VK_TEX_LINGER_MAX (live, 32) is that limit. Mario Tennis Aces needs more: when its crowd sprites change size it finalizes about 150 small colour and depth targets at
+// once while the replay, a frame behind, still draws and samples them. All but the last 32 lost their images and were made again empty, so part of the crowd was gone for a frame
+enum { LINGER_FRAMES = 2 };   // (g_linger: above unref_locked)
 static void linger_drop_at(int i) { vka_img *im = g_linger[i]; g_linger[i] = g_linger[--g_nlinger]; im->linger = 0; unref_locked(im); }
 static void linger_prune_locked(void) {
     uint64_t vka_frame(void); uint64_t f = vka_frame();
@@ -1828,7 +1830,13 @@ static int linger_keep(vka_img *im, const tex_t *t) {   // the texture object's 
     uint64_t vka_frame(void);
     if (!im || !vkln_keep(on, t->mem != NULL, im->gpu_owned, im->refs, im->linger != 0, fresh, im->mode == ST_ZERO, vka_frame(), im->last_frame)) return 0;
     linger_prune_locked();
-    if (g_nlinger == LINGER_MAX) { int o = 0; for (int i = 1; i < g_nlinger; i++) if (g_linger[i]->linger < g_linger[o]->linger) o = i; linger_drop_at(o); }
+    int most = vkln_max(VKA_ENV("DM_VK_TEX_LINGER_MAX", VKLN_DEFAULT));
+    while (g_nlinger >= most) {
+        int o = 0; for (int i = 1; i < g_nlinger; i++) if (g_linger[i]->linger < g_linger[o]->linger) o = i;
+        static uint64_t early; early++;   // (only an image within its two frames is still here: linger_prune_locked ran above)
+        if (!(early & (early - 1))) VLOG("texture linger: %llu images let go early, all %d places taken (DM_VK_TEX_LINGER_MAX, frame %llu)", (unsigned long long)early, most, (unsigned long long)vka_frame());
+        linger_drop_at(o);
+    }
     im->linger = vka_frame() + 1;   // (+1: never 0)
     g_linger[g_nlinger++] = im;
     return 1;

@@ -461,6 +461,14 @@ The replay on Metal (`engine/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layer
 - **Finding the next one:** a black frame with the HUD still drawn is a scene target read while empty. A diagnostic build that copies a few pixels of each presented frame into a host buffer names the black frames exactly (frame numbers, not times); in each of them here a texture serial had its image made twice in the frame (`first_use` twice), and `gpb_tex_release` of that serial, with `gpu_owned` 0, came between. Ruled out on the way: `DM_VK_IMG_DEAD=0`, `DM_VK_ZSHARE=0`, `DM_VK_EAGER_TEX=1` (fewer flashes, 1.7 GiB of images), texture pool reads of a null slot (none), and new images at the storage of a same-size GPU-drawn one (none).
 - **Found on:** [Cult of the Lamb](../../games/01002E7016C46000/README.md) (GitHub issue igawa6/peanuts-native #1499).
 
+### More render targets finalized at once than may linger (Android)
+
+- **Symptom:** (Android) in a match's opening bird's-eye shot, one side's crowd is gone for single frames, all at once (Mario Tennis Aces).
+- **Cause:** when the crowd sprites change size, the game finalizes about 150 small colour and depth targets at once, while the replay is a frame behind and still draws and samples them. A finalized texture object's image outlives it for two frames (`linger_keep`, the entry above), but only 32 images at once: the rest went, and the replay made them again, empty, between the sprites' draws and the stands' read.
+- **Fix:** `DM_VK_TEX_LINGER_MAX` (live, 1 to 512) is that limit (`vka_linger.h` `vkln_max`). The default stays 32; this game needs 512. The log line `texture linger: ... images let go early` counts the images that went within their two frames: a game that logs it may need more.
+- **Check:** `t_android_linger`. On the phone (AYN Odin 2 Portal, Adreno 740, Turnip), on a fork based on `dev` of 2026-12-13: the opening filmed, the picture in 880 tiles, tiles that change for one frame and change back in the bird's-eye shot. With 512: 1 in the worst frame of each of three runs, and no image let go early. With 32: 8 and 175 in the worst frame of two runs, and 1,024 or more images let go early in each.
+- **Found on:** [Mario Tennis Aces](../../games/0100BDE00862A000/README.md) (GitHub issue igawa6/peanuts-native #3304).
+
 ### Transient render targets shared by storage
 
 - **Symptom:** ≈13 MB/frame leak.
